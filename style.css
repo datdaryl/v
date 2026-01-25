@@ -1,0 +1,115 @@
+/* Cute cursive font (loaded in index.html) */
+body {
+  margin: 0;
+  height: 100vh;
+  font-family: Arial, sans-serif;
+
+  /* LTR gradient */
+  background: linear-gradient(to right, #ffdee9, #b5fffc);
+
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+
+.container {
+  width: 100%;
+  height: 100vh;
+
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+
+  /* push title to top, content below */
+  padding-top: 70px;
+  gap: 28px;
+}
+
+#question {
+  font-family: "Pacifico", cursive;
+  color: #e6004c;
+  font-size: 64px;
+  margin: 0;
+  text-align: center;
+  line-height: 1.15;
+  text-shadow: 0 2px 0 rgba(0,0,0,0.08);
+}
+
+#gif {
+  width: 250px;        /* change size here */
+  max-width: 70%;
+  margin: 10px 0 20px;
+  border-radius: 18px;
+
+  /* subtle pop-in vibe */
+  animation: pop 0.4s ease;
+}
+
+@keyframes pop {
+  from {
+    transform: scale(0.9);
+    opacity: 0;
+  }
+  to {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.buttons {
+  display: flex;
+  justify-content: center;
+  gap: 24px;
+  min-height: 90px;
+}
+
+/* 3D button base */
+button {
+  font-size: 24px;
+  padding: 16px 34px;
+  border-radius: 18px;
+  border: 0;
+  cursor: pointer;
+
+  transform-origin: center;
+  transition: transform 0.18s ease, box-shadow 0.18s ease;
+
+  /* 3D look */
+  box-shadow:
+    0 10px 0 rgba(0,0,0,0.18),
+    0 16px 28px rgba(0,0,0,0.18);
+}
+
+/* 3D press effect */
+button:active {
+  transform: translateY(6px);
+  box-shadow:
+    0 4px 0 rgba(0,0,0,0.18),
+    0 8px 18px rgba(0,0,0,0.18);
+}
+
+#yesBtn {
+  background: #ff4d6d;
+  color: white;
+}
+
+#noBtn {
+  background: #e6e6e6;
+  color: #222;
+}
+
+/* Message after yes */
+#message {
+  font-family: "Arial", cursive;
+  color: #e6004c;
+  font-size: 44px;
+  margin: 10px 0 0;
+  opacity: 0;
+  transform: scale(0.9);
+  transition: all 0.25s ease;
+}
+
+#message.show {
+  opacity: 1;
+  transform: scale(1);
+}
