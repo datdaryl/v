@@ -37,9 +37,9 @@ body {
 
 #gif {
   width: 450px;        /* change size here */
-  max-width: 70%;
+  max-width: 90%;
   margin: 10px 0 20px;
-  border-radius: 18px;
+  border-radius: 10px;
 
   /* subtle pop-in vibe */
   animation: pop 0.4s ease;
@@ -113,5 +113,6 @@ button:active {
   opacity: 1;
   transform: scale(1);
 }
+
 
 
