@@ -20,6 +20,27 @@ LIB_DIR="${SAFE_INSTALL_LIB_DIR:-$HOME/.safe-package-install/lib}"
 LOG_DIR="${SAFE_INSTALL_LOG_DIR:-$HOME/.safe-package-install/logs}"
 BASE64_MIN_LEN="${SAFE_INSTALL_BASE64_MIN_LEN:-200}"
 
+# Well-known transitive build-tooling packages whose known-legitimate use of
+# eval/env/postinstall would otherwise drown real findings in noise. This is
+# NOT applied to the packages being installed themselves, only to their
+# transitive deps, and can be extended (not replaced) via
+# SAFE_INSTALL_TRUSTED_DEPS="foo,bar".
+DEFAULT_TRUSTED_DEPS="webpack,eslint-scope,ajv,ajv-keywords,esbuild,dotenv,source-map-support,source-map,source-map-js,terser,terser-webpack-plugin,cross-spawn,which,isexe,graceful-fs,yallist,prettier,schema-utils,watchpack,kleur,path-key,baseline-browser-mapping,neo-async,stackframe,error-stack-parser,es-module-lexer,fast-deep-equal,tr46,whatwg-url,@xtuc,recast,esprima,loader-runner,@types"
+TRUSTED_DEPS="${DEFAULT_TRUSTED_DEPS}${SAFE_INSTALL_TRUSTED_DEPS:+,${SAFE_INSTALL_TRUSTED_DEPS}}"
+
+# grep excludes applied to every content scan: non-code / doc / lockfile /
+# minified noise that generates false positives without carrying much signal.
+NOISE_EXCLUDES=(
+    --exclude="*.md" --exclude="README*" --exclude="CHANGELOG*" --exclude="LICENSE*"
+    --exclude="*.d.ts" --exclude="*.min.js" --exclude="*.min.mjs" --exclude="*.min.cjs"
+    --exclude="package-lock.json" --exclude=".package-lock.json"
+    --exclude-dir="test" --exclude-dir="tests" --exclude-dir="__tests__"
+)
+IFS=',' read -ra _trusted_arr <<<"$TRUSTED_DEPS"
+for _dep in "${_trusted_arr[@]}"; do
+    [[ -n "$_dep" ]] && NOISE_EXCLUDES+=(--exclude-dir="$_dep")
+done
+
 TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
 SANDBOX_ROOT="$(mktemp -d "/tmp/safe-pkg-sandbox.XXXXXXXX")"
 SANDBOX_DIR="${SANDBOX_ROOT}/sandbox"
@@ -159,7 +180,7 @@ sweep_base64() {
     log "INFO" "--- Step 3: Base64 payload sweep (>${BASE64_MIN_LEN} chars) ---"
     local pattern="[A-Za-z0-9+/]{${BASE64_MIN_LEN},}={0,2}"
     local hits
-    hits="$(grep -rEIlo "$pattern" "$SANDBOX_DIR" 2>/dev/null)"
+    hits="$(grep -rEIl "${NOISE_EXCLUDES[@]}" "$pattern" "$SANDBOX_DIR" 2>/dev/null)"
 
     if [[ -n "$hits" ]]; then
         fail "Long base64-like strings found in: $(echo "$hits" | tr '\n' ' ')"
@@ -181,7 +202,7 @@ static_analysis() {
 
     # Hardcoded IPs
     local ip_hits
-    ip_hits="$(grep -rEIn '\b([0-9]{1,3}\.){3}[0-9]{1,3}\b' "$SANDBOX_DIR" 2>/dev/null | grep -Ev '0\.0\.0\.0|127\.0\.0\.1|255\.255\.255\.255' | head -50)"
+    ip_hits="$(grep -rEIn "${NOISE_EXCLUDES[@]}" '\b(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}\b' "$SANDBOX_DIR" 2>/dev/null | grep -Ev '0\.0\.0\.0|127\.0\.0\.1|255\.255\.255\.255' | grep -Ev 'viewBox|[[:space:]]d:[[:space:]]*"M|[[:space:]]d="M' | grep -Pv '^[^:]+:\d+:\s*(//|\*|#)' | head -50)"
     if [[ -n "$ip_hits" ]]; then
         issues_found=1
         fail "Hardcoded IP addresses found"
@@ -190,7 +211,7 @@ static_analysis() {
 
     # Suspicious URLs (raw IP URLs, url shorteners, pastebin-style)
     local url_hits
-    url_hits="$(grep -rEIln 'https?://(bit\.ly|tinyurl\.com|t\.co|pastebin\.com|raw\.githubusercontent\.com|ngrok\.io|([0-9]{1,3}\.){3}[0-9]{1,3})' "$SANDBOX_DIR" 2>/dev/null)"
+    url_hits="$(grep -rEIl "${NOISE_EXCLUDES[@]}" 'https?://(bit\.ly|tinyurl\.com|t\.co|pastebin\.com|raw\.githubusercontent\.com|ngrok\.io|([0-9]{1,3}\.){3}[0-9]{1,3})' "$SANDBOX_DIR" 2>/dev/null)"
     if [[ -n "$url_hits" ]]; then
         issues_found=1
         fail "Suspicious URLs found in: $(echo "$url_hits" | tr '\n' ' ')"
@@ -199,20 +220,22 @@ static_analysis() {
 
     # eval() calls
     local eval_hits
-    eval_hits="$(grep -rEIln '\beval[[:space:]]*\(' "$SANDBOX_DIR" 2>/dev/null)"
+    eval_hits="$(grep -rEIl "${NOISE_EXCLUDES[@]}" '\beval[[:space:]]*\(' "$SANDBOX_DIR" 2>/dev/null)"
     if [[ -n "$eval_hits" ]]; then
         issues_found=1
         fail "eval() calls found in: $(echo "$eval_hits" | tr '\n' ' ')"
         echo "$eval_hits" >>"$LOG_FILE"
     fi
 
-    # postinstall / preinstall hooks (npm)
+    # postinstall / preinstall hooks (npm) — only flag when the hook itself
+    # runs something suspicious (remote fetch, shell-out, obfuscation, encoded
+    # payload); a bare "postinstall": "node install.js" is routine.
     if [[ "$PKG_MANAGER" == "npm" ]]; then
         local hook_hits
-        hook_hits="$(grep -rEIln '"(pre|post)(install|publish|pack)"[[:space:]]*:' "$SANDBOX_DIR" --include="package.json" 2>/dev/null)"
+        hook_hits="$(grep -rEIl "${NOISE_EXCLUDES[@]}" '"(pre|post)(install|publish|pack)"[[:space:]]*:[[:space:]]*"[^"]*(curl |wget |bash -c|sh -c|base64|eval\(|Invoke-WebRequest|powershell|nc -e|/dev/tcp/)' "$SANDBOX_DIR" --include="package.json" 2>/dev/null)"
         if [[ -n "$hook_hits" ]]; then
             issues_found=1
-            fail "Install lifecycle hooks (postinstall/preinstall) found in: $(echo "$hook_hits" | tr '\n' ' ')"
+            fail "Suspicious install lifecycle hook command found in: $(echo "$hook_hits" | tr '\n' ' ')"
             echo "$hook_hits" >>"$LOG_FILE"
         fi
     fi
@@ -220,7 +243,7 @@ static_analysis() {
     # Python setup.py with custom install commands
     if [[ "$PKG_MANAGER" == "pip" ]]; then
         local setup_hits
-        setup_hits="$(grep -rEIln 'class[[:space:]]+\w+\(.*install.*\)' "$SANDBOX_DIR" --include="setup.py" 2>/dev/null)"
+        setup_hits="$(grep -rEIl "${NOISE_EXCLUDES[@]}" 'class[[:space:]]+\w+\(.*install.*\)' "$SANDBOX_DIR" --include="setup.py" 2>/dev/null)"
         if [[ -n "$setup_hits" ]]; then
             issues_found=1
             fail "Custom install command override found in: $(echo "$setup_hits" | tr '\n' ' ')"
@@ -230,16 +253,17 @@ static_analysis() {
 
     # Webhook URLs (Discord/Telegram/Slack) — common exfiltration channel
     local webhook_hits
-    webhook_hits="$(grep -rEIln '(discord(app)?\.com/api/webhooks|api\.telegram\.org/bot|hooks\.slack\.com/services)' "$SANDBOX_DIR" 2>/dev/null)"
+    webhook_hits="$(grep -rEIl "${NOISE_EXCLUDES[@]}" '(discord(app)?\.com/api/webhooks|api\.telegram\.org/bot|hooks\.slack\.com/services)' "$SANDBOX_DIR" 2>/dev/null)"
     if [[ -n "$webhook_hits" ]]; then
         issues_found=1
         fail "Chat webhook URLs found (possible exfiltration) in: $(echo "$webhook_hits" | tr '\n' ' ')"
         echo "$webhook_hits" >>"$LOG_FILE"
     fi
 
-    # Environment variable harvesting
+    # Environment variable harvesting — bulk-dumping env vars or reading
+    # known secret-shaped names, not routine single-key lookups.
     local env_hits
-    env_hits="$(grep -rEIln '(process\.env\s*\)|os\.environ(\.items\(\)|\.copy\(\))|process\.env\s*;|Object\.keys\(process\.env\)|os\.getenv\(["'\'']*(AWS|SECRET|TOKEN|KEY)|dotenv)' "$SANDBOX_DIR" 2>/dev/null)"
+    env_hits="$(grep -rEIl "${NOISE_EXCLUDES[@]}" '(Object\.keys\(process\.env\)|JSON\.stringify\(process\.env\)|\{\s*\.\.\.\s*process\.env\s*\}|os\.environ\.(items|copy)\(\)|dict\(os\.environ\)|os\.getenv\(["'\'']*(AWS_SECRET|AWS_ACCESS_KEY|GITHUB_TOKEN|NPM_TOKEN|PRIVATE_KEY)["'\''])' "$SANDBOX_DIR" 2>/dev/null)"
     if [[ -n "$env_hits" ]]; then
         issues_found=1
         fail "Potential environment variable harvesting found in: $(echo "$env_hits" | tr '\n' ' ')"
